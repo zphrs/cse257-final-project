@@ -1,0 +1,23 @@
+[package]
+name = "final-project"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dens = { git = "https://github.com/zphrs/hermes.git", version = "0.1.0", features = ["deterministic-getrandom"] }
+getrandom = "0.3.5"
+quinn = "0.11.9"
+rand = "0.10.1"
+rpc = { git = "https://github.com/zphrs/hermes.git", version = "0.1.0" }
+rustls = "0.23.40"
+shared-schema = { git = "https://github.com/zphrs/hermes.git", version = "0.1.0" }
+tokio = "1.52.3"
+tracing = "0.1.44"
+
+[patch.crates-io]
+tracing-subscriber = { git = 'https://github.com/zphrs/tracing.git' }
+tracing = { git = 'https://github.com/zphrs/tracing.git' }
+tracing-core = { git = 'https://github.com/zphrs/tracing.git' }
+getrandom4 = { git = 'https://github.com/zphrs/getrandom-twizzler.git', package = 'getrandom', branch = "deterministic-testing" }
+getrandom3 = { git = 'https://github.com/zphrs/getrandom-twizzler.git', package = 'getrandom',  branch = "getrandom-v0.2" }
+getrandom2 = { git = 'https://github.com/zphrs/getrandom-twizzler.git', package = 'getrandom',  branch = "getrandom-v0.3.5" }
