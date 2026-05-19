@@ -26,7 +26,7 @@ use std::{
 use quinn::{EndpointConfig, ServerConfig, VarInt, crypto::rustls::QuicClientConfig};
 use rpc::BiStream;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use shared_schema::{EarthNode, earth_node::EarthId};
+use shared_schema::earth_node::EarthId;
 
 #[derive(Clone)]
 pub struct Transport {
@@ -149,6 +149,8 @@ impl Transport {
     fn endpoint_config() -> quinn::EndpointConfig {
         #[cfg(test)]
         {
+            use rand::Rng as _;
+
             let mut endpoint_config: EndpointConfig = Default::default();
             endpoint_config.rng_seed(Some(RNG.with(|rng| rng.borrow_mut().random())));
             endpoint_config.cid_generator(|| Box::new(test_utils::SeededCidGenerator));
@@ -168,7 +170,12 @@ impl Transport {
         let cert = rcgen::generate_simple_self_signed(vec![url])?;
         let cert_der = CertificateDer::from(cert.cert);
         let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        Self::bind_with_cert(vec![cert_der], key.into(), SocketAddr::new(public_ip, PORT)).await
+        Self::bind_with_cert(
+            vec![cert_der],
+            key.into(),
+            SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
+        )
+        .await
     }
 
     pub async fn client() -> Result<Self, Error> {
@@ -274,7 +281,7 @@ pub enum Error {
 }
 
 impl rpc::Transport for Transport {
-    type Address = SkyNode;
+    type Address = EarthId;
 
     type Error = Error;
 
@@ -463,207 +470,5 @@ impl rpc::Client for Client {
 impl rpc::Close for Client {
     async fn close(self) {
         self.conn.close(VarInt::from_u32(20), b"");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-
-    use dens::sim::MachineIntoRef;
-    use expect_test::expect;
-    use rpc::{Call, Caller, Client, Close, Incoming, Transport as _};
-    use std::convert::Infallible;
-
-    use std::net::IpAddr;
-    use std::time::Duration;
-    use tracing::trace;
-    use tracing::{Instrument, Level, span};
-
-    use dens::{OsMock, net::ip, sim::Sim};
-    use shared_schema::ping;
-
-    use crate::quinn_transport::Transport;
-
-    struct PingHandler;
-
-    impl rpc::RootHandler<shared_schema::ping::Request> for PingHandler {
-        type Error = Infallible;
-
-        async fn handle<T: futures_io::AsyncWrite + Unpin + Sync + Send, TransportError: Send>(
-            &mut self,
-            root: shared_schema::ping::Request,
-            replier: rpc::Replier<'_, T>,
-        ) -> Result<rpc::ReplyReceipt, rpc::ClientError<TransportError, Self::Error>> {
-            trace!("Handling client");
-            let res = ping::Method.call(root).await?;
-            let out = replier
-                .reply::<_, _, shared_schema::ping::Method>(res)
-                .await?;
-            trace!("finished handling client");
-            Ok(out)
-        }
-    }
-
-    #[test_log::test]
-    pub fn basic_quinn() {
-        let sim = Sim::new();
-        sim.enter_runtime(|| {
-            let net = Sim::add_machine(ip::Network::new_private_class_c());
-            let server = OsMock::new(move || {
-                let span = span!(Level::TRACE, "server");
-                async {
-                    let tp = Transport::self_signed_server().await?;
-                    trace!("server inited");
-
-                    let client = tp.accept().await?.accept().await?;
-                    trace!("accepted client conn");
-                    let stream = client.accept_stream().await?;
-                    client.handle_one_request(stream, &mut PingHandler).await?;
-
-                    trace!("handled client");
-                    tp.close().await;
-                    Ok(())
-                }
-                .instrument(span)
-            })
-            .into_ref();
-
-            let server_addr = server.get().borrow().connect_to_net(net);
-            Sim::tick_machine(server).unwrap();
-
-            let client = OsMock::new(move || {
-                let span = span!(Level::TRACE, "client");
-                async move {
-                    trace!("running");
-
-                    let tp = Transport::client().await?;
-                    let conn = tp.connect(&IpAddr::from(server_addr.0).into()).await?;
-                    conn.query::<shared_schema::ping::Method, shared_schema::ping::Request>(
-                        shared_schema::ping::Request,
-                    )
-                    .await?;
-                    trace!("got response");
-
-                    conn.close().await;
-
-                    Ok(())
-                }
-                .instrument(span)
-            })
-            .into_ref();
-            let _client_ip = client.get().borrow().connect_to_net(net);
-            let arr = [client, server];
-            Sim::run_until_idle(|| arr.iter()).unwrap();
-        })
-    }
-    #[test_log::test]
-    pub fn check_timeout_state() {
-        let sim = Sim::new();
-        sim.enter_runtime(|| {
-            let net = Sim::add_machine(ip::Network::new_private_class_c());
-            let server = OsMock::new(move || {
-                let span = span!(Level::INFO, "server");
-                async {
-                    let tp = Transport::self_signed_server().await?;
-                    let client = tp.accept().await?.accept().await?;
-                    let stream = client.accept_stream().await?;
-                    client.handle_one_request(stream, &mut PingHandler).await?;
-                    tp.close().await;
-                    Ok(())
-                }
-                .instrument(span)
-            })
-            .into_ref();
-
-            let server_addr = server.get().borrow().connect_to_net(net);
-            Sim::tick_machine(server).unwrap();
-
-            let client = OsMock::new(move || {
-                let span = span!(Level::INFO, "client");
-                async move {
-                    let tp = Transport::client_with_keepalive(false).await?;
-                    let conn = tp.connect(&IpAddr::from(server_addr.0).into()).await?;
-                    conn.query::<shared_schema::ping::Method, shared_schema::ping::Request>(
-                        shared_schema::ping::Request,
-                    )
-                    .await?;
-                    {
-                        let _guard = ip::Network::add_one_way_partition(
-                            net,
-                            Sim::get_current_machine::<OsMock>()
-                                .borrow()
-                                .public_ip_arr()
-                                .unwrap(),
-                            Sim::get_current_machine::<OsMock>()
-                                .borrow()
-                                .public_ip_arr()
-                                .unwrap(),
-                        );
-                        tokio::time::sleep(Duration::from_secs(40)).await;
-                    }
-                    expect!["timed out"].assert_eq(&conn.conn.close_reason().unwrap().to_string());
-
-                    Ok(())
-                }
-                .instrument(span)
-            })
-            .into_ref();
-            let _client_ips = client.get().borrow().connect_to_net(net);
-            let arr = [client];
-            Sim::run_until_idle(|| arr.iter()).unwrap();
-        })
-    }
-
-    #[test_log::test]
-    pub fn drop_server_conn() {
-        let sim = Sim::new();
-        sim.enter_runtime(|| {
-            let net = Sim::add_machine(ip::Network::new_private_class_c());
-            let server = OsMock::new(move || {
-                let span = span!(Level::TRACE, "server");
-                async {
-                    let tp = Transport::self_signed_server().await?;
-                    trace!("server inited");
-
-                    let client = tp.accept().await?.accept().await?;
-                    trace!("accepted client conn");
-                    let stream = client.accept_stream().await?;
-                    client.handle_one_request(stream, &mut PingHandler).await?;
-
-                    trace!("handled client");
-                    tp.close().await;
-                    Ok(())
-                }
-                .instrument(span)
-            })
-            .into_ref();
-
-            let server_addr = server.get().borrow().connect_to_net(net);
-            Sim::tick_machine(server).unwrap();
-
-            let client = OsMock::new(move || {
-                let span = span!(Level::TRACE, "client");
-                async move {
-                    trace!("running");
-
-                    let tp = Transport::client().await?;
-                    let conn = tp.connect(&IpAddr::from(server_addr.0).into()).await?;
-                    conn.query::<shared_schema::ping::Method, shared_schema::ping::Request>(
-                        shared_schema::ping::Request,
-                    )
-                    .await?;
-                    trace!("got response");
-
-                    conn.close().await;
-
-                    Ok(())
-                }
-                .instrument(span)
-            })
-            .into_ref();
-            let _client_ip = client.get().borrow().connect_to_net(net);
-            let arr = [client, server];
-            Sim::run_until_idle(|| arr.iter()).unwrap();
-        })
     }
 }

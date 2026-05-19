@@ -5,12 +5,16 @@ edition = "2024"
 
 [dependencies]
 dens = { git = "https://github.com/zphrs/hermes.git", version = "0.1.0", features = ["deterministic-getrandom"] }
+futures-io = "0.3.32"
 getrandom = "0.3.5"
 quinn = "0.11.9"
-rand = "0.10.1"
+rand = "0.9.4"
+rcgen = "0.14.8"
 rpc = { git = "https://github.com/zphrs/hermes.git", version = "0.1.0" }
 rustls = "0.23.40"
 shared-schema = { git = "https://github.com/zphrs/hermes.git", version = "0.1.0" }
+test-log = { version = "0.2.20", features = ["color", "trace"], default-features = false }
+thiserror = "2.0.18"
 tokio = "1.52.3"
 tracing = "0.1.44"
 
@@ -21,3 +25,6 @@ tracing-core = { git = 'https://github.com/zphrs/tracing.git' }
 getrandom4 = { git = 'https://github.com/zphrs/getrandom-twizzler.git', package = 'getrandom', branch = "deterministic-testing" }
 getrandom3 = { git = 'https://github.com/zphrs/getrandom-twizzler.git', package = 'getrandom',  branch = "getrandom-v0.2" }
 getrandom2 = { git = 'https://github.com/zphrs/getrandom-twizzler.git', package = 'getrandom',  branch = "getrandom-v0.3.5" }
+
+[dev-dependencies]
+expect-test = "1.5.1"
